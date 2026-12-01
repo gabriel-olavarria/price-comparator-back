@@ -1,25 +1,12 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using PriceComparator.Domain.Enums;
 
 namespace PriceComparator.Domain.Services;
 
 public static class NormalizerService
 {
-    public static string NormalizeText(string value)
-    {
-        var normalized = value.Normalize(NormalizationForm.FormD);
-        normalized = Regex.Replace(normalized, @"[\u0300-\u036f]", string.Empty);
-        normalized = normalized.ToLowerInvariant();
-        normalized = Regex.Replace(normalized, @"([a-z])(\d)", "$1 $2");
-        normalized = Regex.Replace(normalized, @"\s+", " ");
-        return normalized.Trim();
-    }
-    
-    public static double ParseNumber(string value)
-    {
-        return double.Parse(value.Replace(',', '.'), CultureInfo.InvariantCulture);
-    }
     
     public static string Normalize(string? value)
     {
@@ -128,5 +115,12 @@ public static class NormalizerService
                    .Distinct(StringComparer.OrdinalIgnoreCase)
                    .ToArray()
                ?? [];
+    }
+    
+    public static Month? GetMonth(string abbreviation)
+    {
+        return Enum.TryParse<Month>(abbreviation, ignoreCase: true, out var month) && Enum.IsDefined(month)
+            ? month
+            : null;
     }
 }

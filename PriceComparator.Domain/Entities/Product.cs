@@ -15,7 +15,7 @@ public sealed class Product
     public string? SellerName { get; }
     [JsonPropertyName("categories")]
     public IReadOnlyCollection<string> CategoriesStore { get; }
-    public string? Availability { get; }
+    public string? Availability { get; set; }
     public string? CanonicalKey { get; set; }
     public string? CanonicalName { get; set; }
     public double Score { get; set; } = 0;
@@ -23,7 +23,9 @@ public sealed class Product
     public Classification? Classification { get; set; }
     public string? Slug { get; set; }
     
-    public Product(string name, decimal price, Store store, Uri productUrl, Uri? imageUrl = null, string? brand = null, string? sellerName = null, IReadOnlyCollection<string>? categoriesStore  = null, string? availability = null, string? slug = null) {
+    public Promotion? Promotion { get; init; }
+    
+    public Product(string name, decimal price, Store store, Uri productUrl, Uri? imageUrl = null, string? brand = null, string? sellerName = null, IReadOnlyCollection<string>? categoriesStore  = null, string? availability = null, string? slug = null, Promotion? promotion = null) {
        
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -45,5 +47,6 @@ public sealed class Product
         Availability = NormalizerService.NormalizeOptionalText(availability);
         CategoriesStore =  NormalizerService.NormalizeCategories(categoriesStore);
         Slug = NormalizerService.NormalizeOptionalText(slug);
+        Promotion = promotion;
     }
 }

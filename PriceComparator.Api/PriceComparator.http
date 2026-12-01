@@ -23,6 +23,25 @@ Accept: application/json
 GET {{host}}/api/product-offers/search?categories=Bebidas
 ###
 
+### LISTAR COMERCIOS DE SUPERMERCADO EN PEDIDOSYA PARA COPIAPÓ
+POST https://www.pedidosya.cl/v4/shoplist/vendors?size=30&page=1
+Content-Type: application/json
+Accept: application/json
+
+{
+  "filters": [],
+  "businessTypes": ["GROCERIES"],
+  "countryId": 2,
+  "point": {
+    "latitude": -27.40803102,
+    "longitude": -70.28231083
+  },
+  "sort": "RANKING",
+  "offer": {
+    "occasions": ["DELIVERY", "PICKUP"]
+  }
+}
+
 ### CALCULAR COSTO DE COMBUSTIBLE EN LA ESTACIÓN MÁS CERCANA DE CADA MARCA
 POST {{host}}/api/fuels/calculate
 Content-Type: application/json

@@ -1,11 +1,15 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using PriceComparator.Application.Interfaces.DependencyInjection;
 using PriceComparator.Domain.Entities;
+using PriceComparator.Domain.Enums;
+using PriceComparator.Domain.Services;
 using PriceComparator.Domain.ValueObjects;
 
 namespace PriceComparator.Infrastructure.ProductOffers.Jumbo;
@@ -215,7 +219,22 @@ public sealed class JumboProductParser : ISingletonDependency
         {
             return null;
         }
+        
+        Promotion? selectedPromotion = null;
+        if (offerElement.TryGetProperty("promotions", out var promotions) &&
+            promotions.ValueKind == JsonValueKind.Array &&
+            promotions.GetArrayLength() > 0)
+        {
+            var promotion = promotions.EnumerateArray().Any(p =>
+                p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
+                ? promotions.EnumerateArray().First(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
+                : promotions.EnumerateArray().LastOrDefault(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("ALL"));
 
+            selectedPromotion = MapPromotion(offerElement, promotion);
+
+             
+        
+        }
         var availability = GetAvailability(offerElement);
 
         /*
@@ -238,6 +257,8 @@ public sealed class JumboProductParser : ISingletonDependency
         }
 
         var store = new Store { Code = "JUMBO", Name = "Jumbo" };
+ 
+
         return new Product(
             name: name,
             price: price,
@@ -247,7 +268,9 @@ public sealed class JumboProductParser : ISingletonDependency
             brand: brand,
             sellerName: "Jumbo",
             categoriesStore: categories,
-            availability: availability);
+            availability: availability, 
+            slug,
+            selectedPromotion);
     }
 
     private static bool TryCreateAbsoluteUri(string value, out Uri productUrl)
@@ -450,5 +473,69 @@ public sealed class JumboProductParser : ISingletonDependency
         }
 
         return property.TryGetDecimal(out value);
+    }
+    
+ 
+
+    private static Promotion MapPromotion(JsonElement item, JsonElement promotion)
+    {
+        var description = ReadPromotionField(promotion, "description");
+        string? dateInit = null;
+        string? dateEnd = null;
+        
+        var range = Regex.Match(
+            description ?? string.Empty,
+            @"\b(?<startDay>\d{1,2})\s+(?<startMonth>[a-z]{3})(?:\s+(?<startYear>\d{4}))?\s+AL\s+(?<endDay>\d{1,2})\s+(?<endMonth>[a-z]{3})\s+(?<endYear>\d{4})\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        if (range.Success)
+        {
+            var startMonth = (int?)NormalizerService.GetMonth(range.Groups["startMonth"].Value);
+            var endMonth = (int?)NormalizerService.GetMonth(range.Groups["endMonth"].Value);
+            var endYear = int.Parse(range.Groups["endYear"].Value, CultureInfo.InvariantCulture);
+
+            var startYear = range.Groups["startYear"].Success
+                ? int.Parse(range.Groups["startYear"].Value, CultureInfo.InvariantCulture)
+                : endYear - (startMonth > endMonth ? 1 : 0);
+
+            if (DateOnly.TryParseExact(
+                    $"{range.Groups["startDay"].Value}/{startMonth}/{startYear:D4}",
+                    "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
+                && DateOnly.TryParseExact(
+                    $"{range.Groups["endDay"].Value}/{endMonth}/{endYear:D4}",
+                    "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)
+                && start <= end)
+            {
+                dateInit = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                dateEnd = end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+        }
+        
+        return new Promotion
+        {
+            Name = ReadPromotionField(promotion, "name") ?? string.Empty,
+            UnitPrice = ReadPromotionField(item, "listPrice") ?? string.Empty,
+            OfferPrice = ReadPromotionField(promotion, "value"),
+            Quantity = ReadPromotionField(promotion, "mQuantity"),
+            Type = ReadPromotionField(promotion, "type"),
+            Description = ReadPromotionField(promotion, "description"),
+            DateInit = dateInit,
+            DateEnd = dateEnd
+        };
+    }
+
+    private static string? ReadPromotionField(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number => value.GetRawText(),
+            _ => null
+        };
     }
 }
