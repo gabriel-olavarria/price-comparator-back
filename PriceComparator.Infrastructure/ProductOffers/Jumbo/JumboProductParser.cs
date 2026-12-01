@@ -373,15 +373,11 @@ public sealed class JumboProductParser : ISingletonDependency
 
     private static bool TryCreateAbsoluteUri(string value, out Uri productUrl)
     {
-        if (Uri.TryCreate(value, UriKind.Absolute, out var absoluteUri))
+        if (!string.IsNullOrWhiteSpace(value) &&
+            Uri.TryCreate(JumboBaseUri, value, out var absoluteUri) &&
+            absoluteUri.Scheme is "https" or "http")
         {
             productUrl = absoluteUri;
-            return true;
-        }
-
-        if (Uri.TryCreate(JumboBaseUri, value, out var relativeUri))
-        {
-            productUrl = relativeUri;
             return true;
         }
 
