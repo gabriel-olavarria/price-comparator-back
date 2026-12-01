@@ -396,8 +396,7 @@ public sealed class JumboProductParser : ISingletonDependency
         var products = new JsonArray();
         var productIds = new HashSet<string>();
 
-        var scripts = document.QuerySelectorAll("script")
-            .Where(script => script.TextContent.Contains("self.__next_f.push("));
+        var scripts = document.QuerySelectorAll("script").Where(script => script.TextContent.Contains("self.__next_f.push("));
 
         foreach (var script in scripts)
         {
