@@ -7,6 +7,29 @@ namespace PriceComparator.Domain.Services;
 
 public static class NormalizerService
 {
+    public static int? ParseMonth(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length < 3)
+            return null;
+
+        var normalized = value[..3].ToUpperInvariant();
+
+        if (normalized == "SET")
+            normalized = "SEP";
+
+        var month = (int?)NormalizerService.GetMonth(normalized);
+
+        return month is >= 1 and <= 12
+            ? month
+            : null;
+    }
+
+    public static int? ParseYear(string? value)
+    {
+        return int.TryParse(value, out var year)
+            ? year
+            : null;
+    }
     
     public static string Normalize(string? value)
     {

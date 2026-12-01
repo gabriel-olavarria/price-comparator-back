@@ -50,7 +50,7 @@ public sealed class JumboProductOfferSearcher(
         //Guardar el JSON original en Neon.
         await SaveExtracted(rawJson, normalizedQuery, cancellationToken);
        
-        var offers = await parser.ParseAsync(html, cancellationToken);
+        var offers = parser.ParseRawProducts(rawJson, cancellationToken);
   
         Console.WriteLine($"[JUMBO] Productos encontrados: {offers.Count}");
        

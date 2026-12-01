@@ -18,6 +18,103 @@ public sealed class JumboProductParser : ISingletonDependency
 {
     private static readonly Uri JumboBaseUri = new("https://www.jumbo.cl");
 
+    public IReadOnlyCollection<Product> ParseRawProducts(string rawJson, CancellationToken cancellationToken = default)
+    {
+        using var document = JsonDocument.Parse(rawJson);
+        var root = document.RootElement;
+
+        if (root.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var offers = new List<Product>();
+        var store = new Store { Code = "JUMBO", Name = "Jumbo" };
+
+        foreach (var product in root.EnumerateArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (product.ValueKind != JsonValueKind.Object || !TryGetString(product, "slug", out var slug) ||
+                !TryCreateAbsoluteUri($"/{slug}/p", out var productUrl) ||
+                !product.TryGetProperty("items", out var items) ||
+                items.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            var brand = TryGetString(product, "brand", out var brandName)
+                ? brandName
+                : null;
+
+            string[] categories = [];
+            if (product.TryGetProperty("categoryNames", out var categoryNames) &&
+                categoryNames.ValueKind == JsonValueKind.Array)
+            {
+                categories = categoryNames.EnumerateArray()
+                    .Where(category => category.ValueKind == JsonValueKind.String)
+                    .Select(category => category.GetString()!)
+                    .ToArray();
+            }
+
+            foreach (var item in items.EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !TryGetString(item, "name", out var name) ||
+                    !TryGetDecimal(item, "price", out var price) ||
+                    price <= 0)
+                {
+                    continue;
+                }
+
+                Uri? imageUrl = null;
+                if (item.TryGetProperty("images", out var images) &&
+                    images.ValueKind == JsonValueKind.Array &&
+                    images.GetArrayLength() > 0 &&
+                    images[0].ValueKind == JsonValueKind.String)
+                {
+                    Uri.TryCreate(images[0].GetString(), UriKind.Absolute, out imageUrl);
+                }
+
+                string? availability = item.TryGetProperty("stock", out var stock) 
+                    ? stock.ValueKind switch
+                    {
+                        JsonValueKind.True => "InStock",
+                        JsonValueKind.False => "OutOfStock",
+                        _ => null
+                    }
+                    : null;
+
+                Promotion? selectedPromotion = null;
+                if (item.TryGetProperty("promotions", out var promotions) &&
+                    promotions.ValueKind == JsonValueKind.Array 
+                    && items.GetArrayLength() > 0)
+                {
+                    var promotion = promotions.EnumerateArray().Any(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
+                        ? promotions.EnumerateArray().FirstOrDefault(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
+                        : promotions.EnumerateArray().FirstOrDefault(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("ALL"));
+
+                    selectedPromotion = MapPromotion(items[0], promotion);
+        
+                }
+                
+                offers.Add(new Product(
+                    name: name,
+                    price: price,
+                    store: store,
+                    productUrl: productUrl,
+                    imageUrl: imageUrl,
+                    brand: brand,
+                    sellerName: "Jumbo",
+                    categoriesStore: categories,
+                    availability: availability,
+                    slug,
+                    selectedPromotion));
+            }
+        }
+        return offers;
+    }
+    
     public async Task<IReadOnlyCollection<Product>> ParseAsync(string html, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(html))
@@ -221,16 +318,17 @@ public sealed class JumboProductParser : ISingletonDependency
         }
         
         Promotion? selectedPromotion = null;
-        if (offerElement.TryGetProperty("promotions", out var promotions) &&
-            promotions.ValueKind == JsonValueKind.Array &&
-            promotions.GetArrayLength() > 0)
+        if (product.TryGetProperty("items", out var items) &&
+            items.ValueKind == JsonValueKind.Array && items.GetArrayLength() > 0 &&
+            items[0].TryGetProperty("promotions", out var promotions) &&
+            promotions.ValueKind == JsonValueKind.Array && promotions.GetArrayLength() > 0)
         {
             var promotion = promotions.EnumerateArray().Any(p =>
                 p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
                 ? promotions.EnumerateArray().First(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("CENCOSUD_CARD"))
                 : promotions.EnumerateArray().LastOrDefault(p => p.TryGetProperty("paymentMethods", out var method) && method.ValueEquals("ALL"));
 
-            selectedPromotion = MapPromotion(offerElement, promotion);
+            selectedPromotion = MapPromotion(items[0], promotion);
 
              
         
@@ -479,54 +577,149 @@ public sealed class JumboProductParser : ISingletonDependency
 
     private static Promotion MapPromotion(JsonElement item, JsonElement promotion)
     {
+        var name = ReadPromotionField(promotion, "name") ?? string.Empty;
+
         var description = ReadPromotionField(promotion, "description");
-        string? dateInit = null;
-        string? dateEnd = null;
-        
-        var range = Regex.Match(
-            description ?? string.Empty,
-            @"\b(?<startDay>\d{1,2})\s+(?<startMonth>[a-z]{3})(?:\s+(?<startYear>\d{4}))?\s+AL\s+(?<endDay>\d{1,2})\s+(?<endMonth>[a-z]{3})\s+(?<endYear>\d{4})\b",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        if (range.Success)
-        {
-            var startMonth = (int?)NormalizerService.GetMonth(range.Groups["startMonth"].Value);
-            var endMonth = (int?)NormalizerService.GetMonth(range.Groups["endMonth"].Value);
-            var endYear = int.Parse(range.Groups["endYear"].Value, CultureInfo.InvariantCulture);
+        var (dateInit, dateEnd) = ExtractPromotionDates(name, description);
 
-            var startYear = range.Groups["startYear"].Success
-                ? int.Parse(range.Groups["startYear"].Value, CultureInfo.InvariantCulture)
-                : endYear - (startMonth > endMonth ? 1 : 0);
-
-            if (DateOnly.TryParseExact(
-                    $"{range.Groups["startDay"].Value}/{startMonth}/{startYear:D4}",
-                    "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
-                && DateOnly.TryParseExact(
-                    $"{range.Groups["endDay"].Value}/{endMonth}/{endYear:D4}",
-                    "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)
-                && start <= end)
-            {
-                dateInit = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                dateEnd = end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            }
-        }
-        
         return new Promotion
         {
-            Name = ReadPromotionField(promotion, "name") ?? string.Empty,
+            Name = name,
             UnitPrice = ReadPromotionField(item, "listPrice") ?? string.Empty,
             OfferPrice = ReadPromotionField(promotion, "value"),
             Quantity = ReadPromotionField(promotion, "mQuantity"),
             Type = ReadPromotionField(promotion, "type"),
-            Description = ReadPromotionField(promotion, "description"),
+            Description = description,
             DateInit = dateInit,
             DateEnd = dateEnd
         };
     }
+    
+    private static (string? DateInit, string? DateEnd) ExtractPromotionDates(string? name, string? description)
+    {
+        const string months =
+            @"ENE(?:RO)?|FEB(?:RERO)?|MAR(?:ZO)?|" +
+            @"ABR(?:IL)?|MAY(?:O)?|JUN(?:IO)?|" +
+            @"JUL(?:IO)?|AGO(?:STO)?|SEP(?:TIEMBRE)?|" +
+            @"SET(?:IEMBRE)?|OCT(?:UBRE)?|" +
+            @"NOV(?:IEMBRE)?|DIC(?:IEMBRE)?";
+
+        var pattern =
+            $@"\b(?<startDay>\d{{1,2}})" +
+            $@"(?:\s+(?<startMonth>{months}))?" +
+            $@"(?:\s+(?<startYear>\d{{4}}))?" +
+            $@"\s+AL\s+" +
+            $@"(?<endDay>\d{{1,2}})" +
+            $@"(?:\s+(?<endMonth>{months}))?" +
+            $@"(?:\s+(?<endYear>\d{{4}}))?\b";
+
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+
+        var text = description ?? string.Empty;
+        var range = Regex.Match(text, pattern, options);
+
+        // Buscar también en el nombre de la promoción.
+        if (!range.Success)
+        {
+            text = name ?? string.Empty;
+            range = Regex.Match(text, pattern, options);
+        }
+
+        if (!range.Success)
+            return (null, null);
+
+        var today = DateTime.Today;
+        var startDay = int.Parse(range.Groups["startDay"].Value);
+        var endDay = int.Parse(range.Groups["endDay"].Value);
+        var startMonth = NormalizerService.ParseMonth(range.Groups["startMonth"].Value);
+        var endMonth = NormalizerService.ParseMonth(range.Groups["endMonth"].Value);
+        var startYear = NormalizerService.ParseYear(range.Groups["startYear"].Value);
+        var endYear = NormalizerService.ParseYear(range.Groups["endYear"].Value);
+
+        // Buscar un mes antes del rango de fechas.
+        var prefix = text[..range.Index];
+
+        var contextMonths = Regex.Matches(prefix, $@"\b(?:{months})\b", options);
+
+        int? contextMonth = contextMonths.Count > 0
+            ? NormalizerService.ParseMonth(contextMonths[^1].Value)
+            : null;
+
+        // Resolver mes de inicio.
+        startMonth ??= endMonth ?? contextMonth;
+
+        // Resolver mes de término.
+        endMonth ??= contextMonth ?? startMonth;
+
+        // No inventar un mes si no existe información suficiente.
+        if (!startMonth.HasValue || !endMonth.HasValue)
+            return (null, null);
+
+        // Detectar cambio de mes cuando falta el mes inicial.
+        if (!range.Groups["startMonth"].Success &&
+            startMonth == endMonth &&
+            startDay > endDay)
+        {
+            startMonth = endMonth == 1 ? 12 : endMonth - 1;
+        }
+
+        // Detectar cambio de mes cuando falta el mes final.
+        if (!range.Groups["endMonth"].Success &&
+            startMonth == endMonth &&
+            startDay > endDay)
+        {
+            endMonth = startMonth == 12 ? 1 : startMonth + 1;
+        }
+
+        // Resolver años y cambios de año.
+        var crossesYear = endMonth < startMonth;
+
+        if (startYear.HasValue)
+        {
+            endYear ??= startYear.Value + (crossesYear ? 1 : 0);
+        }
+        else if (endYear.HasValue)
+        {
+            startYear = endYear.Value - (crossesYear ? 1 : 0);
+        }
+        else
+        {
+            startYear = today.Year;
+            endYear = startYear.Value + (crossesYear ? 1 : 0);
+        }
+
+        var startValue = $"{startYear:D4}-{startMonth:D2}-{startDay:D2}";
+
+        var endValue = $"{endYear:D4}-{endMonth:D2}-{endDay:D2}";
+
+        // Validar que las fechas realmente existan.
+        if (!DateOnly.TryParseExact(
+                startValue,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var startDate) ||
+            !DateOnly.TryParseExact(
+                endValue,
+                "yyyy-MM-dd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var endDate))
+        {
+            return (null, null);
+        }
+
+        if (endDate < startDate)
+            return (null, null);
+
+        return (startValue, endValue);
+    }
 
     private static string? ReadPromotionField(JsonElement element, string propertyName)
     {
-        if (!element.TryGetProperty(propertyName, out var value))
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(propertyName, out var value))
         {
             return null;
         }
